@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera } from '@mediapipe/camera_utils'
 import { Hands } from '@mediapipe/hands'
 
 const HOLD_MS = 1500
@@ -16,12 +15,14 @@ export default function App() {
   const photoStripRef = useRef(null)
   const undoActionRef = useRef(() => {})
   const clearActionRef = useRef(() => {})
+  const retryCameraRef = useRef(() => {})
   const photoUrlsRef = useRef([])
   const statusTextRef = useRef('initializing…')
 
   const [status, setStatus] = useState('initializing…')
   const [countdown, setCountdown] = useState(null)
   const [photos, setPhotos] = useState([])
+  const [cameraBlocked, setCameraBlocked] = useState(false)
 
   useEffect(() => {
     const video = videoRef.current
@@ -57,8 +58,8 @@ export default function App() {
     let countTimer = null
     let ringTimer = null
     let renderFrame = null
+    let handFrame = null
     let micFrame = null
-    let camera = null
     let hands = null
     let cameraStream = null
     let micStream = null
@@ -396,8 +397,27 @@ export default function App() {
       }
     }
 
+    const stopCameraResources = async () => {
+      if (handFrame) {
+        cancelAnimationFrame(handFrame)
+        handFrame = null
+      }
+      if (hands) {
+        await hands.close()
+        hands = null
+      }
+      cameraStream?.getTracks().forEach((track) => track.stop())
+      cameraStream = null
+      video.srcObject = null
+    }
+
     const startCamera = async () => {
       try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('Camera API is unavailable in this browser')
+        }
+
+        await stopCameraResources()
         cameraStream = await navigator.mediaDevices.getUserMedia({
           video: {
             width: { ideal: 1280 },
@@ -406,7 +426,10 @@ export default function App() {
           },
           audio: false,
         })
-        if (!mounted) return
+        if (!mounted) {
+          cameraStream.getTracks().forEach((track) => track.stop())
+          return false
+        }
         video.srcObject = cameraStream
         await video.play()
 
@@ -421,19 +444,32 @@ export default function App() {
         })
         hands.onResults(handleHandResults)
 
-        camera = new Camera(video, {
-          onFrame: async () => {
-            if (hands && mounted) await hands.send({ image: video })
-          },
-          width: 1280,
-          height: 720,
-        })
-        await camera.start()
+        const processHands = async () => {
+          if (!mounted || !hands) return
+          try {
+            if (video.readyState >= 2) {
+              await hands.send({ image: video })
+            }
+          } catch (error) {
+            console.warn('Hand tracking frame failed', error)
+          }
+          if (mounted && hands) handFrame = requestAnimationFrame(processHands)
+        }
+
         resize()
         render()
+        handFrame = requestAnimationFrame(processHands)
+        setCameraBlocked(false)
         updateStatus('blow on the screen')
-      } catch {
-        if (mounted) updateStatus('camera access needed')
+        return true
+      } catch (error) {
+        console.error('Camera startup failed', error)
+        await stopCameraResources()
+        if (mounted) {
+          setCameraBlocked(true)
+          updateStatus('camera access needed')
+        }
+        return false
       }
     }
 
@@ -471,19 +507,26 @@ export default function App() {
       }
     }
 
+    const startExperience = async () => {
+      setCameraBlocked(false)
+      updateStatus('initializing…')
+      const cameraStarted = await startCamera()
+      if (cameraStarted && !micStream) await startMic()
+    }
+
+    retryCameraRef.current = startExperience
     window.addEventListener('resize', resize)
     resize()
-    startCamera()
-    startMic()
+    startExperience()
 
     return () => {
       mounted = false
       window.removeEventListener('resize', resize)
       if (renderFrame) cancelAnimationFrame(renderFrame)
+      if (handFrame) cancelAnimationFrame(handFrame)
       if (micFrame) cancelAnimationFrame(micFrame)
       if (countTimer) window.clearInterval(countTimer)
       if (ringTimer) window.clearTimeout(ringTimer)
-      camera?.stop()
       hands?.close()
       cameraStream?.getTracks().forEach((track) => track.stop())
       micStream?.getTracks().forEach((track) => track.stop())
@@ -491,6 +534,7 @@ export default function App() {
       photoUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
       undoActionRef.current = () => {}
       clearActionRef.current = () => {}
+      retryCameraRef.current = () => {}
     }
   }, [])
 
@@ -514,6 +558,15 @@ export default function App() {
         {status}
       </div>
       <div ref={breathRingRef} id="breathRing" aria-hidden="true" />
+      {cameraBlocked && (
+        <button
+          id="cameraRetry"
+          type="button"
+          onClick={() => retryCameraRef.current()}
+        >
+          enable camera
+        </button>
+      )}
       <div id="countdown" className={countdown ? 'show' : ''} aria-live="assertive">
         {countdown}
       </div>
