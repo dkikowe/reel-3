@@ -1,7 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import mediaPipeHands from '@mediapipe/hands'
-
-const { Hands } = mediaPipeHands
 
 const HOLD_MS = 1500
 
@@ -435,7 +432,10 @@ export default function App() {
         video.srcObject = cameraStream
         await video.play()
 
-        hands = new Hands({
+        if (typeof window.Hands !== 'function') {
+          throw new Error('MediaPipe Hands failed to load')
+        }
+        hands = new window.Hands({
           locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
         })
         hands.setOptions({
