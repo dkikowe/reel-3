@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Hands } from '@mediapipe/hands'
+import mediaPipeHands from '@mediapipe/hands'
+
+const { Hands } = mediaPipeHands
 
 const HOLD_MS = 1500
 
